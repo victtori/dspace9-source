@@ -754,6 +754,86 @@ public class WorkflowItemRestRepositoryIT extends AbstractControllerIntegrationT
 
     @Test
     /**
+     * An admin can publish a workflow item directly, archiving its item and removing the workflow wrapper.
+     *
+     * @throws Exception if something goes wrong
+     */
+    public void adminPublishWorkflowItemTest() throws Exception {
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                                          .withName("Parent Community")
+                                          .build();
+        Collection col1 = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection 1")
+                                           .withWorkflowGroup(1, admin).build();
+
+        EPerson submitter = EPersonBuilder.createEPerson(context)
+                                          .withEmail("submitter@example.com")
+                                          .withPassword("dspace")
+                                          .build();
+
+        context.setCurrentUser(submitter);
+        XmlWorkflowItem witem = WorkflowItemBuilder.createWorkflowItem(context, col1)
+                                                   .withTitle("Workflow Item Publish")
+                                                   .withIssueDate("2017-10-17")
+                                                   .build();
+        Item item = witem.getItem();
+
+        context.restoreAuthSystemState();
+
+        String adminToken = getAuthToken(admin.getEmail(), password);
+
+        getClient(adminToken).perform(post("/api/admin/workflowitems/" + witem.getID() + "/publish"))
+                             .andExpect(status().isNoContent());
+
+        getClient(adminToken).perform(get("/api/workflow/workflowitems/" + witem.getID()))
+                             .andExpect(status().isNotFound());
+
+        getClient(adminToken).perform(get("/api/core/items/" + item.getID()))
+                             .andExpect(status().isOk())
+                             .andExpect(jsonPath("$.inArchive", is(true)));
+
+        getClient(adminToken).perform(get("/api/workflow/workflowitems/search/item")
+                .param("uuid", item.getID().toString()))
+                             .andExpect(status().isNoContent());
+    }
+
+    @Test
+    /**
+     * A non-admin cannot publish a workflow item directly.
+     *
+     * @throws Exception if something goes wrong
+     */
+    public void adminPublishWorkflowItemForbiddenForSubmitterTest() throws Exception {
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                                          .withName("Parent Community")
+                                          .build();
+        Collection col1 = CollectionBuilder.createCollection(context, parentCommunity).withName("Collection 1")
+                                           .withWorkflowGroup(1, admin).build();
+
+        EPerson submitter = EPersonBuilder.createEPerson(context)
+                                          .withEmail("submitter@example.com")
+                                          .withPassword("dspace")
+                                          .build();
+
+        context.setCurrentUser(submitter);
+        XmlWorkflowItem witem = WorkflowItemBuilder.createWorkflowItem(context, col1)
+                                                   .withTitle("Workflow Item Publish")
+                                                   .withIssueDate("2017-10-17")
+                                                   .build();
+
+        context.restoreAuthSystemState();
+
+        String submitterToken = getAuthToken(submitter.getEmail(), "dspace");
+
+        getClient(submitterToken).perform(post("/api/admin/workflowitems/" + witem.getID() + "/publish"))
+                                 .andExpect(status().isForbidden());
+    }
+
+    @Test
+    /**
      * Test the deposit of a workspaceitem POSTing to the resource workflowitems collection endpoint a workspaceitem (as
      * uri-list) in a collection without workflow. This corresponds to the deposit action done by the submitter.
      *

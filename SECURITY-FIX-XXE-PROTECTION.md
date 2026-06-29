@@ -438,3 +438,5 @@ grep -r "DocumentBuilderFactory\.newInstance" dspace-api/src/main/java/org/dspac
 _Documento generado el 4 de diciembre de 2025_  
 _Para preguntas sobre este fix, contactar al equipo de seguridad de DSpace._
 
+
+

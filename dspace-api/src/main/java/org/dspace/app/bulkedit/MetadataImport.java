@@ -9,6 +9,7 @@ package org.dspace.app.bulkedit;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Constructor;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Enumeration;
@@ -69,6 +70,13 @@ import org.dspace.workflow.WorkflowException;
 import org.dspace.workflow.WorkflowItem;
 import org.dspace.workflow.WorkflowService;
 import org.dspace.workflow.factory.WorkflowServiceFactory;
+import org.dspace.xmlworkflow.Role;
+import org.dspace.xmlworkflow.WorkflowConfigurationException;
+import org.dspace.xmlworkflow.factory.XmlWorkflowServiceFactory;
+import org.dspace.xmlworkflow.state.Step;
+import org.dspace.xmlworkflow.state.Workflow;
+import org.dspace.xmlworkflow.state.actions.ActionResult;
+import org.dspace.xmlworkflow.storedcomponents.XmlWorkflowItem;
 
 /**
  * Metadata importer to allow the batch import of metadata from a file
@@ -221,7 +229,7 @@ public class MetadataImport extends DSpaceRunnable<MetadataImportScriptConfigura
             }
 
             // Display the changes
-            int changeCounter = displayChanges(changes, false);
+            int changeCounter = displayChanges(c, changes, false);
 
             // If there were changes, ask if we should execute them
             if (!validateOnly && changeCounter > 0) {
@@ -251,7 +259,7 @@ public class MetadataImport extends DSpaceRunnable<MetadataImportScriptConfigura
                 }
 
                 // Display the changes
-                displayChanges(changes, true);
+                displayChanges(c, changes, true);
             }
 
             // Finish off and tidy up
@@ -572,11 +580,16 @@ public class MetadataImport extends DSpaceRunnable<MetadataImportScriptConfigura
 
                     // Should the workflow be used?
                     if (useWorkflow) {
-                        WorkflowService workflowService = WorkflowServiceFactory.getInstance().getWorkflowService();
-                        if (workflowNotify) {
-                            wfItem = workflowService.start(c, wsItem);
+                        if (hasOperationalWorkflowStep(c, wsItem)) {
+                            WorkflowService workflowService = WorkflowServiceFactory.getInstance().getWorkflowService();
+                            if (workflowNotify) {
+                                wfItem = workflowService.start(c, wsItem);
+                            } else {
+                                wfItem = workflowService.startWithoutNotify(c, wsItem);
+                            }
                         } else {
-                            wfItem = workflowService.startWithoutNotify(c, wsItem);
+                            handler.logInfo(LogHelper.getHeader(c, "metadata_import_workspace_fallback",
+                                    "collection_id=" + collection.getID() + ",item_id=" + item.getID()));
                         }
                     } else {
                         // Add provenance info
@@ -623,6 +636,60 @@ public class MetadataImport extends DSpaceRunnable<MetadataImportScriptConfigura
             validateExpressedRelations(c);
         }
         return changes;
+    }
+
+    private boolean hasOperationalWorkflowStep(Context context, WorkspaceItem workspaceItem)
+        throws SQLException, AuthorizeException, IOException {
+        try {
+            Workflow workflow = XmlWorkflowServiceFactory.getInstance().getWorkflowFactory()
+                .getWorkflow(workspaceItem.getCollection());
+            if (workflow == null || workflow.getFirstStep() == null) {
+                return false;
+            }
+
+            XmlWorkflowItem transientWorkflowItem = createTransientWorkflowItem(workspaceItem);
+            Step step = workflow.getFirstStep();
+            while (step != null) {
+                if (isValidOperationalStep(context, transientWorkflowItem, step)) {
+                    if (step.hasUI()) {
+                        return true;
+                    }
+                }
+                step = step.getNextStep(ActionResult.OUTCOME_COMPLETE);
+            }
+            return false;
+        } catch (WorkflowConfigurationException e) {
+            return false;
+        }
+    }
+
+    private boolean isValidOperationalStep(Context context, XmlWorkflowItem workflowItem, Step step)
+        throws SQLException {
+        if (step.getRole() != null && step.getRole().getScope() == Role.Scope.ITEM) {
+            return false;
+        }
+
+        try {
+            return step.isValidStep(context, workflowItem);
+        } catch (WorkflowConfigurationException e) {
+            return false;
+        }
+    }
+
+    private XmlWorkflowItem createTransientWorkflowItem(WorkspaceItem workspaceItem) {
+        try {
+            Constructor<XmlWorkflowItem> constructor = XmlWorkflowItem.class.getDeclaredConstructor();
+            constructor.setAccessible(true);
+            XmlWorkflowItem workflowItem = constructor.newInstance();
+            workflowItem.setCollection(workspaceItem.getCollection());
+            workflowItem.setItem(workspaceItem.getItem());
+            workflowItem.setMultipleFiles(workspaceItem.hasMultipleFiles());
+            workflowItem.setMultipleTitles(workspaceItem.hasMultipleTitles());
+            workflowItem.setPublishedBefore(workspaceItem.isPublishedBefore());
+            return workflowItem;
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Unable to create transient workflow item for metadata import", e);
+        }
     }
 
     /**
@@ -1240,7 +1307,7 @@ public class MetadataImport extends DSpaceRunnable<MetadataImportScriptConfigura
      * @param changed Whether or not the changes have been made
      * @return The number of items that have changed
      */
-    private int displayChanges(List<BulkEditChange> changes, boolean changed) {
+    private int displayChanges(Context c, List<BulkEditChange> changes, boolean changed) throws SQLException {
         // Display the changes
         int changeCounter = 0;
         for (BulkEditChange change : changes) {
@@ -1264,7 +1331,12 @@ public class MetadataImport extends DSpaceRunnable<MetadataImportScriptConfigura
                         if (i.getHandle() != null) {
                             handler.logInfo(i.getID() + " (" + i.getHandle() + ")");
                         } else {
-                            handler.logInfo(i.getID() + " (in workflow)");
+                            WorkspaceItem workspaceItem = workspaceItemService.findByItem(c, i);
+                            if (workspaceItem != null) {
+                                handler.logInfo(i.getID() + " (in workspace)");
+                            } else {
+                                handler.logInfo(i.getID() + " (in workflow)");
+                            }
                         }
                     }
                 }
@@ -1295,10 +1367,10 @@ public class MetadataImport extends DSpaceRunnable<MetadataImportScriptConfigura
             }
 
             if (change.getNewOwningCollection() != null) {
-                Collection c = change.getNewOwningCollection();
-                if (c != null) {
-                    String cHandle = c.getHandle();
-                    String cName = c.getName();
+                Collection owningCollection = change.getNewOwningCollection();
+                if (owningCollection != null) {
+                    String cHandle = owningCollection.getHandle();
+                    String cName = owningCollection.getName();
                     if (!changed) {
                         handler.logInfo(" + New owning collection (" + cHandle + "): ");
                     } else {
@@ -1307,10 +1379,10 @@ public class MetadataImport extends DSpaceRunnable<MetadataImportScriptConfigura
                     handler.logInfo(cName);
                 }
 
-                c = change.getOldOwningCollection();
-                if (c != null) {
-                    String cHandle = c.getHandle();
-                    String cName = c.getName();
+                owningCollection = change.getOldOwningCollection();
+                if (owningCollection != null) {
+                    String cHandle = owningCollection.getHandle();
+                    String cName = owningCollection.getName();
                     if (!changed) {
                         handler.logInfo(" + Old owning collection (" + cHandle + "): ");
                     } else {
@@ -1321,9 +1393,9 @@ public class MetadataImport extends DSpaceRunnable<MetadataImportScriptConfigura
             }
 
             // Show new mapped collections
-            for (Collection c : newCollections) {
-                String cHandle = c.getHandle();
-                String cName = c.getName();
+            for (Collection mappedCollection : newCollections) {
+                String cHandle = mappedCollection.getHandle();
+                String cName = mappedCollection.getName();
                 if (!changed) {
                     handler.logInfo(" + Map to collection (" + cHandle + "): ");
                 } else {
@@ -1333,9 +1405,9 @@ public class MetadataImport extends DSpaceRunnable<MetadataImportScriptConfigura
             }
 
             // Show old mapped collections
-            for (Collection c : oldCollections) {
-                String cHandle = c.getHandle();
-                String cName = c.getName();
+            for (Collection mappedCollection : oldCollections) {
+                String cHandle = mappedCollection.getHandle();
+                String cName = mappedCollection.getName();
                 if (!changed) {
                     handler.logInfo(" + Un-map from collection (" + cHandle + "): ");
                 } else {

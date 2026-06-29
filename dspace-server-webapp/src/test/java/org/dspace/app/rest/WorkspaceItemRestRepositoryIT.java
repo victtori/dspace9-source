@@ -243,6 +243,78 @@ public class WorkspaceItemRestRepositoryIT extends AbstractControllerIntegration
     }
 
     @Test
+    public void adminPublishWorkspaceItemTest() throws Exception {
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                                          .withName("Parent Community")
+                                          .build();
+        Collection col1 = CollectionBuilder.createCollection(context, parentCommunity)
+                                           .withName("Collection 1")
+                                           .build();
+
+        EPerson submitter = EPersonBuilder.createEPerson(context)
+                                          .withEmail("submitter@example.com")
+                                          .withPassword("dspace")
+                                          .build();
+
+        context.setCurrentUser(submitter);
+        WorkspaceItem witem = WorkspaceItemBuilder.createWorkspaceItem(context, col1)
+                                                  .withTitle("Workspace Item Publish")
+                                                  .withIssueDate("2017-10-17")
+                                                  .build();
+        Item item = witem.getItem();
+
+        context.restoreAuthSystemState();
+
+        String adminToken = getAuthToken(admin.getEmail(), password);
+
+        getClient(adminToken).perform(post("/api/admin/workspaceitems/" + witem.getID() + "/publish"))
+                             .andExpect(status().isNoContent());
+
+        getClient(adminToken).perform(get("/api/submission/workspaceitems/" + witem.getID()))
+                             .andExpect(status().isNotFound());
+
+        getClient(adminToken).perform(get("/api/core/items/" + item.getID()))
+                             .andExpect(status().isOk())
+                             .andExpect(jsonPath("$.inArchive", is(true)));
+
+        getClient(adminToken).perform(get("/api/submission/workspaceitems/search/item")
+                .param("uuid", item.getID().toString()))
+                             .andExpect(status().isNoContent());
+    }
+
+    @Test
+    public void adminPublishWorkspaceItemForbiddenForSubmitterTest() throws Exception {
+        context.turnOffAuthorisationSystem();
+
+        parentCommunity = CommunityBuilder.createCommunity(context)
+                                          .withName("Parent Community")
+                                          .build();
+        Collection col1 = CollectionBuilder.createCollection(context, parentCommunity)
+                                           .withName("Collection 1")
+                                           .build();
+
+        EPerson submitter = EPersonBuilder.createEPerson(context)
+                                          .withEmail("submitter@example.com")
+                                          .withPassword("dspace")
+                                          .build();
+
+        context.setCurrentUser(submitter);
+        WorkspaceItem witem = WorkspaceItemBuilder.createWorkspaceItem(context, col1)
+                                                  .withTitle("Workspace Item Publish")
+                                                  .withIssueDate("2017-10-17")
+                                                  .build();
+
+        context.restoreAuthSystemState();
+
+        String submitterToken = getAuthToken(submitter.getEmail(), "dspace");
+
+        getClient(submitterToken).perform(post("/api/admin/workspaceitems/" + witem.getID() + "/publish"))
+                                 .andExpect(status().isForbidden());
+    }
+
+    @Test
     public void findAllForbiddenTest() throws Exception {
         context.turnOffAuthorisationSystem();
 

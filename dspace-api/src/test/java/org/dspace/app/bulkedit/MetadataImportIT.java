@@ -34,15 +34,20 @@ import org.dspace.content.Community;
 import org.dspace.content.EntityType;
 import org.dspace.content.Item;
 import org.dspace.content.Relationship;
+import org.dspace.content.WorkspaceItem;
 import org.dspace.content.factory.ContentServiceFactory;
 import org.dspace.content.service.ItemService;
 import org.dspace.content.service.RelationshipService;
+import org.dspace.content.service.WorkspaceItemService;
 import org.dspace.eperson.factory.EPersonServiceFactory;
 import org.dspace.eperson.service.EPersonService;
 import org.dspace.scripts.DSpaceRunnable;
 import org.dspace.scripts.configuration.ScriptConfiguration;
 import org.dspace.scripts.factory.ScriptServiceFactory;
 import org.dspace.scripts.service.ScriptService;
+import org.dspace.xmlworkflow.factory.XmlWorkflowServiceFactory;
+import org.dspace.xmlworkflow.storedcomponents.XmlWorkflowItem;
+import org.dspace.xmlworkflow.storedcomponents.service.XmlWorkflowItemService;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -54,10 +59,15 @@ public class MetadataImportIT extends AbstractIntegrationTestWithDatabase {
             = EPersonServiceFactory.getInstance().getEPersonService();
     private final RelationshipService relationshipService
             = ContentServiceFactory.getInstance().getRelationshipService();
+    private final WorkspaceItemService workspaceItemService
+            = ContentServiceFactory.getInstance().getWorkspaceItemService();
+    private final XmlWorkflowItemService xmlWorkflowItemService
+            = XmlWorkflowServiceFactory.getInstance().getXmlWorkflowItemService();
 
     private Collection collection;
     private Collection publicationCollection;
     private Collection personCollection;
+    private Collection workflowCollection;
 
     @Before
     @Override
@@ -72,6 +82,9 @@ public class MetadataImportIT extends AbstractIntegrationTestWithDatabase {
         this.personCollection = CollectionBuilder.createCollection(context, community)
                                                  .withEntityType("Person")
                                                  .build();
+        this.workflowCollection = CollectionBuilder.createCollection(context, community)
+                                                   .withWorkflowGroup(1, admin)
+                                                   .build();
         context.restoreAuthSystemState();
     }
 
@@ -115,6 +128,47 @@ public class MetadataImportIT extends AbstractIntegrationTestWithDatabase {
 
         context.turnOffAuthorisationSystem();
         itemService.delete(context, itemService.find(context, importedItem.getID()));
+        context.restoreAuthSystemState();
+    }
+
+    @Test
+    public void metadataImportWithWorkflowIntoCollectionWithoutOperationalWorkflowKeepsWorkspaceItemTest()
+        throws Exception {
+        String[] csv = {"id,collection,dc.title,dc.contributor.author",
+            "+," + collection.getHandle() + ",\"Workspace Import 1\"," + "\"Donald, SmithImported\""};
+        performImportScript(csv, false, true);
+
+        Item importedItem = findItemByName("Workspace Import 1");
+        WorkspaceItem workspaceItem = workspaceItemService.findByItem(context, importedItem);
+        XmlWorkflowItem workflowItem = xmlWorkflowItemService.findByItem(context, importedItem);
+
+        assertTrue(workspaceItem != null);
+        assertTrue(workflowItem == null);
+        assertTrue(importedItem.getHandle() == null);
+
+        context.turnOffAuthorisationSystem();
+        workspaceItemService.deleteAll(context, workspaceItem);
+        context.restoreAuthSystemState();
+    }
+
+    @Test
+    public void metadataImportWithWorkflowIntoCollectionWithOperationalWorkflowCreatesWorkflowItemTest()
+        throws Exception {
+        String[] csv = {"id,collection,dc.title,dc.contributor.author",
+            "+," + workflowCollection.getHandle() + ",\"Workflow Import 1\"," + "\"Donald, SmithImported\""};
+        performImportScript(csv, false, true);
+
+        Item importedItem = findItemByName("Workflow Import 1");
+        WorkspaceItem workspaceItem = workspaceItemService.findByItem(context, importedItem);
+        XmlWorkflowItem workflowItem = xmlWorkflowItemService.findByItem(context, importedItem);
+
+        assertTrue(workspaceItem == null);
+        assertTrue(workflowItem != null);
+        assertTrue(importedItem.getHandle() == null);
+
+        context.turnOffAuthorisationSystem();
+        xmlWorkflowItemService.deleteWrapper(context, workflowItem);
+        itemService.delete(context, importedItem);
         context.restoreAuthSystemState();
     }
 
@@ -285,6 +339,10 @@ public class MetadataImportIT extends AbstractIntegrationTestWithDatabase {
      * @throws java.lang.Exception passed through.
      */
     public void performImportScript(String[] csv, boolean useTemplate) throws Exception {
+        performImportScript(csv, useTemplate, false);
+    }
+
+    public void performImportScript(String[] csv, boolean useTemplate, boolean useWorkflow) throws Exception {
         File csvFile = File.createTempFile("dspace-test-import", "csv");
         BufferedWriter out = new BufferedWriter(new OutputStreamWriter(new FileOutputStream(csvFile), "UTF-8"));
         for (String csvLine : csv) {
@@ -297,6 +355,9 @@ public class MetadataImportIT extends AbstractIntegrationTestWithDatabase {
             String[] args = new String[] {"metadata-import", "-f", fileLocation, "-e", eperson.getEmail(), "-s"};
             if (useTemplate) {
                 args = ArrayUtils.add(args, "-t");
+            }
+            if (useWorkflow) {
+                args = ArrayUtils.add(args, "-w");
             }
             TestDSpaceRunnableHandler testDSpaceRunnableHandler = new TestDSpaceRunnableHandler();
             ScriptLauncher
