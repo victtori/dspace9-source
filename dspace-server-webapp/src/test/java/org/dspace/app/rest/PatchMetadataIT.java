@@ -512,6 +512,38 @@ public class PatchMetadataIT extends AbstractEntityIntegrationTest {
         replaceTraditionalPageOneAuthorTest(3, expectedOrder);
     }
 
+    @Test
+    public void replaceTraditionalPageOneAuthorOutOfRangeFallsBackToAddTest() throws Exception {
+        initPlainTextPublicationWorkspace();
+
+        String firstAuthor = authorsOriginalOrder.get(0);
+        String addedByFallback = "Fallback Added Author";
+
+        List<MetadataValueRest> initialValue = new ArrayList<>();
+        initialValue.add(new MetadataValueRest(firstAuthor));
+
+        List<Operation> ops = new ArrayList<>();
+        ops.add(new AddOperation("/sections/traditionalpageone/dc.contributor.author", initialValue));
+        ops.add(new ReplaceOperation(getPath(1), new MetadataValueRest(addedByFallback)));
+
+        String patchBody = getPatchContent(ops);
+        String token = getAuthToken(admin.getEmail(), password);
+
+        getClient(token).perform(patch("/api/submission/workspaceitems/" + publicationWorkspaceItem.getID())
+                                         .content(patchBody)
+                                         .contentType(jakarta.ws.rs.core.MediaType.APPLICATION_JSON_PATCH_JSON))
+                        .andExpect(status().isOk());
+
+        String authorField = "dc.contributor.author";
+        getClient(token).perform(get("/api/submission/workspaceitems/" + publicationWorkspaceItem.getID()))
+                   .andExpect(status().isOk())
+                   .andExpect(content().contentType(contentType))
+                   .andExpect(jsonPath("$.sections.traditionalpageone", Matchers.allOf(
+                           Matchers.is(MetadataMatcher.matchMetadata(authorField, firstAuthor, 0)),
+                           Matchers.is(MetadataMatcher.matchMetadata(authorField, addedByFallback, 1))
+                   )));
+    }
+
 
     /**
      * This test will add an author (dc.contributor.author) within a workspace publication's "traditionalpageone"
